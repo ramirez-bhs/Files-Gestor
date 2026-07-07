@@ -1,0 +1,396 @@
+import os
+import sqlite3
+import customtkinter as ctk
+from tkinter import ttk, messagebox, filedialog
+from config import DB_PATH
+
+class VistaDinamicaArchivos(ctk.CTkFrame):
+    def __init__(self, parent, usuario_sesion, categoria_objetivo="APF"):
+        """
+        Pantalla Universal Autoconstruible con Interfaz Minimalista Nocturna.
+        Previene la fatiga visual utilizando fondos oscuros profundos y contrastes suaves.
+        """
+        super().__init__(parent, fg_color="#16161a")
+        
+        # Guardar información de sesión de forma segura
+        self.usuario_actual = usuario_sesion
+        
+        # --- BLINDAJE EXTRACCIÓN DE NOMBRE DE USUARIO ---
+        if isinstance(usuario_sesion, dict):
+            # Si 'nombre' es a su vez otro diccionario, buscamos dentro de él
+            info_nombre = usuario_sesion.get('nombre', 'Usuario')
+            if isinstance(info_nombre, dict):
+                self.nombre_usuario = info_nombre.get('nombre', info_nombre.get('usuario', 'Usuario'))
+            else:
+                self.nombre_usuario = str(info_nombre)
+        else:
+            self.nombre_usuario = str(usuario_sesion)
+            
+        # Limpieza de emergencia por si se cuelan llaves o comillas por conversión de tipos
+        for car in ["{", "}", "'", '"', "[", "]", " "]:
+            self.nombre_usuario = self.nombre_usuario.replace(car, "")
+        # ------------------------------------------------
+        
+        self.CATEGORIA = categoria_objetivo.strip().upper()
+        
+        # Cargar configuración desde la base de datos
+        self.cargar_reglas_de_la_categoria()
+        
+        # Variables de control para la selección
+        self.ciclo_seleccionado_id = None
+        self.ciclo_seleccionado_nombre = None
+        self.semestre_seleccionado_texto = None  # Solo se usará en modos semestrales
+
+        # Paleta de Colores Dark Minimalist (Protección Ocular)
+        self.COLOR_FONDO_CARD = "#1e1e24"
+        self.COLOR_FONDO_ACCENT = "#2b2b36"
+        self.COLOR_TEXTO_PRINCIPAL = "#e0e0e0"
+        self.COLOR_TEXTO_MUTED = "#90a4ae"
+        self.COLOR_VERDE_BOTON = "#2e7d32"
+        self.COLOR_VERDE_HOVER = "#1b5e20"
+
+        # Tipografías elegantes
+        self.FUEN_TITULO = ("Arial", 20, "bold")
+        self.FUEN_SUB = ("Arial", 14, "bold")
+        self.FUEN_TEXTO = ("Arial", 12)
+        self.FUEN_BOTON = ("Arial", 12, "bold")
+
+        # Encabezado Minimalista
+        lbl_titulo = ctk.CTkLabel(
+            self, 
+            text=f"📂 Expediente Digital: {self.CATEGORIA}", 
+            font=self.FUEN_TITULO, 
+            text_color="#81c784"
+        )
+        lbl_titulo.pack(pady=(20, 10))
+
+        # Panel de Distribución (Columnas)
+        panel_columnas = ctk.CTkFrame(self, fg_color="transparent")
+        panel_columnas.pack(expand=True, fill="both", padx=15, pady=5)
+
+        # =====================================================================
+        # COLUMNA IZQUIERDA: ÁRBOL DE CONTROL (JERARQUÍA INTELIGENTE)
+        # =====================================================================
+        frame_izquierda = ctk.CTkFrame(panel_columnas, fg_color=self.COLOR_FONDO_CARD, corner_radius=10)
+        frame_izquierda.pack(side="left", expand=True, fill="both", padx=(5, 10), pady=10)
+
+        ctk.CTkLabel(frame_izquierda, text="Estructura Organizacional", font=self.FUEN_SUB, text_color=self.COLOR_TEXTO_PRINCIPAL).pack(pady=12)
+
+        # Configuración visual nocturna para el Treeview de Tkinter
+        estilo = ttk.Style()
+        estilo.theme_use("clam")
+        estilo.configure(
+            "Dinamico.Treeview", 
+            background="#1e1e24", 
+            fieldbackground="#1e1e24", 
+            foreground="#e0e0e0",
+            font=("Arial", 11), 
+            rowheight=30
+        )
+        estilo.configure(
+            "Dinamico.Treeview.Heading", 
+            background="#2b2b36", 
+            foreground="#ffffff",
+            font=("Arial", 11, "bold"),
+            borderwidth=0
+        )
+        estilo.map("Dinamico.Treeview", background=[("selected", "#2e7d32")], foreground=[("selected", "#ffffff")])
+
+        self.tabla_arbol = ttk.Treeview(frame_izquierda, columns=("estado", "detalles"), style="Dinamico.Treeview")
+        self.tabla_arbol.heading("#0", text="Ciclos / Carpetas Físicas", anchor="w")
+        self.tabla_arbol.heading("estado", text="Estatus de Entrega", anchor="center")
+        self.tabla_arbol.heading("detalles", text="Prefijo / Archivo", anchor="w")
+        
+        self.tabla_arbol.column("#0", width=320, anchor="w")
+        self.tabla_arbol.column("estado", width=150, anchor="center")
+        self.tabla_arbol.column("detalles", width=180, anchor="w")
+        self.tabla_arbol.pack(expand=True, fill="both", padx=15, pady=(5, 15))
+
+        self.tabla_arbol.bind("<<TreeviewSelect>>", self.detectar_seleccion_nodo)
+
+        # =====================================================================
+        # COLUMNA DERECHA: PANEL DE CARGA E INTERACCIÓN PREVENTIVA
+        # =====================================================================
+        self.frame_derecha = ctk.CTkFrame(panel_columnas, width=340, fg_color=self.COLOR_FONDO_CARD, corner_radius=10)
+        self.frame_derecha.pack(side="right", fill="y", padx=(10, 5), pady=10)
+        self.frame_derecha.pack_propagate(False)
+
+        ctk.CTkLabel(self.frame_derecha, text="Gestión de Entregables", font=self.FUEN_SUB, text_color=self.COLOR_TEXTO_PRINCIPAL).pack(pady=15)
+
+        # Tarjeta de estado de selección
+        self.card_status = ctk.CTkFrame(self.frame_derecha, fg_color=self.COLOR_FONDO_ACCENT, corner_radius=8)
+        self.card_status.pack(fill="x", padx=15, pady=5)
+
+        self.lbl_indicador_seleccion = ctk.CTkLabel(
+            self.card_status, 
+            text="Selecciona un nodo en la izquierda\npara habilitar las acciones.", 
+            font=self.FUEN_TEXTO, 
+            text_color=self.COLOR_TEXTO_MUTED, 
+            justify="center"
+        )
+        self.lbl_indicador_seleccion.pack(pady=15, padx=15)
+
+        # FORMULARIO DINÁMICO DE SUBIDA (Oculto al inicio por limpieza visual)
+        self.frame_formulario = ctk.CTkFrame(self.frame_derecha, fg_color="transparent")
+        
+        ctk.CTkLabel(self.frame_formulario, text="1. Elige el Prefijo Obligatorio:", font=self.FUEN_TEXTO, text_color=self.COLOR_TEXTO_PRINCIPAL, anchor="w").pack(fill="x", padx=15, pady=(10, 2))
+        self.combo_prefijos = ctk.CTkOptionMenu(self.frame_formulario, values=self.MOMENTOS, font=self.FUEN_TEXTO, fg_color=self.COLOR_FONDO_ACCENT, button_color=self.COLOR_FONDO_ACCENT)
+        self.combo_prefijos.pack(fill="x", padx=15, pady=5)
+
+        ctk.CTkLabel(self.frame_formulario, text="2. Descripción / Nombre Libre del Archivo:", font=self.FUEN_TEXTO, text_color=self.COLOR_TEXTO_PRINCIPAL, anchor="w").pack(fill="x", padx=15, pady=(10, 2))
+        self.txt_nombre_libre = ctk.CTkEntry(self.frame_formulario, font=self.FUEN_TEXTO, placeholder_text="Ej: Reporte_Mensual_Final", fg_color=self.COLOR_FONDO_ACCENT, border_width=1)
+        self.txt_nombre_libre.pack(fill="x", padx=15, pady=5)
+
+        self.btn_subir_archivo = ctk.CTkButton(
+            self.frame_formulario,
+            text="📥 Seleccionar y Subir Documento",
+            font=self.FUEN_BOTON,
+            fg_color=self.COLOR_VERDE_BOTON,
+            hover_color=self.COLOR_VERDE_HOVER,
+            command=self.ejecutar_subida_procesada
+        )
+        self.btn_subir_archivo.pack(fill="x", padx=15, pady=20)
+
+        # Botón Fijo Inferior para explorar Windows/OneDrive
+        self.btn_abrir_carpeta = ctk.CTkButton(
+            self.frame_derecha, 
+            text="📂 Abrir Carpeta en Explorador", 
+            font=self.FUEN_BOTON, 
+            fg_color="#37474f", 
+            hover_color="#263238", 
+            state="disabled", 
+            command=self.ejecutar_apertura_carpeta
+        )
+        self.btn_abrir_carpeta.pack(side="bottom", pady=20, padx=20, fill="x")
+
+        # Cargar los datos iniciales
+        self.actualizar_arbol_completo()
+
+    def cargar_reglas_de_la_categoria(self):
+        """Lee la BD para entender la logística de la pestaña actual."""
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT modo_estructura, momentos_definidos FROM configuracion_pestanas WHERE categoria = ?", 
+                (self.CATEGORIA,)
+            )
+            fila = cursor.fetchone()
+            conn.close()
+
+            if fila:
+                self.MODO = fila[0]
+                self.MOMENTOS = [m.strip() for m in fila[1].split(",") if m.strip()]
+            else:
+                self.MODO = "Archivo único - final de semestre"
+                self.MOMENTOS = ["Fin de Semestre"]
+        except Exception as e:
+            print(f"Error al cargar configuraciones dinámicas: {e}")
+            self.MODO = "Archivo único - final de semestre"
+            self.MOMENTOS = ["Fin de Semestre"]
+
+    def es_modo_semestral(self):
+        """Determina de forma limpia si la categoría amerita carpetas físicas de Semestre A/B."""
+        return self.MODO in ["Dos archivos - Semestre A y Semestre B", "4 archivos - 2 Semestre A y 2 Semestre B"]
+
+    def actualizar_arbol_completo(self):
+        """Renderiza la jerarquía inteligente de carpetas evitando subdirectorios redundantes."""
+        for item in self.tabla_arbol.get_children():
+            self.tabla_arbol.delete(item)
+
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute("SELECT id, nombre_ciclo FROM ciclos_escolares ORDER BY nombre_ciclo DESC")
+            ciclos = cursor.fetchall()
+
+            for id_ciclo, nombre_ciclo in ciclos:
+                nodo_ciclo = self.tabla_arbol.insert("", "end", iid=f"ciclo_{id_ciclo}", text=f"📁 Ciclo Escolar {nombre_ciclo}", values=("", ""))
+                
+                if self.es_modo_semestral():
+                    # CASO A: Requiere subdivisión física y visual de semestres
+                    bloques_semestre = ["Semestre A", "Semestre B"]
+                    for semestre in bloques_semestre:
+                        id_nodo_semestre = f"sem|{id_ciclo}|{semestre}"
+                        nodo_semestre = self.tabla_arbol.insert(nodo_ciclo, "end", iid=id_nodo_semestre, text=f"📁 {semestre}", values=("Revisar", "Estructura Semestral"))
+                        
+                        # Filtrar los prefijos que pertenecen a cada semestre
+                        prefijos_del_bloque = [m for m in self.MOMENTOS if semestre in m] if "Semestre" in "".join(self.MOMENTOS) else self.MOMENTOS
+                        
+                        for mom in prefijos_del_bloque:
+                            self.inyectar_archivos_en_nodo(cursor, id_ciclo, semestre, mom, nodo_semestre)
+                else:
+                    # CASO B: Estructura Directa sin carpetas vacías (Fila va directo bajo el Ciclo Escolar)
+                    for mom in self.MOMENTOS:
+                        self.inyectar_archivos_en_nodo(cursor, id_ciclo, "Directo", mom, nodo_ciclo)
+
+            conn.close()
+        except Exception as e:
+            print(f"Error actualizando árbol visual: {e}")
+
+    def inyectar_archivos_en_nodo(self, cursor, id_ciclo, bloque, prefijo, nodo_padre):
+        """Verifica la existencia física e indexación de los documentos para mostrarlos en el árbol."""
+        cursor.execute("""
+            SELECT id, nombre_documento, ruta_fisica FROM documentos 
+            WHERE id_ciclo = ? AND semestre_bloque = ? AND categoria = ? AND momento = ?
+        """, (id_ciclo, bloque, self.CATEGORIA, prefijo))
+        
+        filas_documentos = cursor.fetchall()
+        
+        if filas_documentos:
+            for id_doc, nombre_doc, ruta in filas_documentos:
+                if os.path.exists(ruta):
+                    self.tabla_arbol.insert(nodo_padre, "end", text=f"   📄 {nombre_doc}", values=("✅ Indexado", prefijo))
+                else:
+                    # Limpieza automática si fue borrado manualmente del almacenamiento
+                    cursor.execute("DELETE FROM documentos WHERE id = ?", (id_doc,))
+                    cursor.connection.commit()
+                    self.tabla_arbol.insert(nodo_padre, "end", text=f"   ❌ Faltante ({prefijo})", values=("⚠️ No cargado", prefijo))
+        else:
+            self.tabla_arbol.insert(nodo_padre, "end", text=f"   ❌ Sin cargar ({prefijo})", values=("⚠️ Pendiente", prefijo))
+
+    def detectar_seleccion_nodo(self, event):
+        """Habilita los formularios y guarda los datos de la carpeta activa en disco."""
+        seleccion = self.tabla_arbol.selection()
+        if not seleccion:
+            return
+
+        id_nodo = seleccion[0]
+        self.frame_formulario.pack_forget()
+
+        # Validación 1: Selección en categorías estructuradas por semestre
+        if self.es_modo_semestral() and id_nodo.startswith("sem|"):
+            partes = id_nodo.split("|")
+            self.ciclo_seleccionado_id = int(partes[1])
+            self.semestre_seleccionado_texto = partes[2]
+            
+            nodo_padre = self.tabla_arbol.parent(id_nodo)
+            self.ciclo_seleccionado_nombre = self.tabla_arbol.item(nodo_padre)["text"].replace("📁 Ciclo Escolar ", "").strip()
+            
+            self.lbl_indicador_seleccion.configure(
+                text=f"📍 Ciclo: {self.ciclo_seleccionado_nombre}\n📁 Ubicación: {self.semestre_seleccionado_texto}",
+                text_color="#81c784"
+            )
+            self.frame_formulario.pack(fill="x", pady=10)
+            self.btn_abrir_carpeta.configure(state="normal")
+
+        # Validación 2: Selección en categorías Directas (Clic directo al Ciclo Escolar)
+        elif not self.es_modo_semestral() and id_nodo.startswith("ciclo_"):
+            self.ciclo_seleccionado_id = int(id_nodo.replace("ciclo_", ""))
+            self.ciclo_seleccionado_nombre = self.tabla_arbol.item(id_nodo)["text"].replace("📁 Ciclo Escolar ", "").strip()
+            self.semestre_seleccionado_texto = "Directo"
+            
+            self.lbl_indicador_seleccion.configure(
+                text=f"📍 Ciclo: {self.ciclo_seleccionado_nombre}\n📁 Ubicación: Raíz de Categoría",
+                text_color="#81c784"
+            )
+            self.frame_formulario.pack(fill="x", pady=10)
+            self.btn_abrir_carpeta.configure(state="normal")
+            
+        else:
+            # Desactivar todo si dan clic a un archivo plano
+            self.ciclo_seleccionado_id = None
+            self.semestre_seleccionado_texto = None
+            self.lbl_indicador_seleccion.configure(text="Selecciona un nodo válido\npara liberar las acciones.", text_color=self.COLOR_TEXTO_MUTED)
+            self.btn_abrir_carpeta.configure(state="disabled")
+
+    def ejecutar_subida_procesada(self):
+        """Construye y guarda el archivo físico y lógico bajo el formato universal convenido."""
+        prefijo = self.combo_prefijos.get()
+        descripcion_libre = self.txt_nombre_libre.get().strip().replace(" ", "_")
+
+        if not descripcion_libre:
+            messagebox.showwarning("Atención", "Por favor, escribe una descripción corta para identificar este archivo.")
+            return
+
+        # Construcción Universal del Nombre del Archivo
+        nombre_archivo_final = f"{prefijo}_{descripcion_libre}_{self.nombre_usuario}.pdf"
+
+        # Ventana para buscar el archivo de origen en el equipo
+        archivo_origen = filedialog.askopenfilename(
+            title="Seleccionar documento a cargar",
+            filetypes=[("Archivos PDF", "*.pdf"), ("Documentos de Word", "*.docx"), ("Todos los archivos", "*.*")]
+        )
+        if not archivo_origen:
+            return
+
+        try:
+            # Definición arquitectónica de la ruta base
+            directorio_raiz_sistema = os.path.abspath("Archivos_Sistema")
+            
+            # Construcción dinámica e inteligente del Árbol de Carpetas Físicas
+            if self.es_modo_semestral():
+                ruta_carpeta_destino = os.path.join(
+                    directorio_raiz_sistema, 
+                    self.ciclo_seleccionado_nombre, 
+                    self.CATEGORIA, 
+                    self.semestre_seleccionado_texto
+                )
+            else:
+                ruta_carpeta_destino = os.path.join(
+                    directorio_raiz_sistema, 
+                    self.ciclo_seleccionado_nombre, 
+                    self.CATEGORIA
+                )
+
+            os.makedirs(ruta_carpeta_destino, exist_ok=True)
+            
+            # Conservar extensión original
+            _, extension = os.path.splitext(archivo_origen)
+            if not nombre_archivo_final.endswith(extension):
+                nombre_archivo_final = nombre_archivo_final.split(".pdf")[0] + extension
+
+            ruta_completa_final = os.path.join(ruta_carpeta_destino, nombre_archivo_final)
+
+            # Copiar físicamente el archivo al almacenamiento institucional
+            with open(archivo_origen, "rb") as f_origen:
+                contenido = f_origen.read()
+            with open(ruta_completa_final, "wb") as f_destino:
+                f_destino.write(contenido)
+
+            # Indexar los metadatos en la base de datos
+            conn = sqlite3.connect(DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO documentos (id_ciclo, semestre_bloque, categoria, momento, nombre_documento, ruta_fisica)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (self.ciclo_seleccionado_id, self.semestre_seleccionado_texto, self.CATEGORIA, prefijo, nombre_archivo_final, ruta_completa_final))
+            conn.commit()
+            conn.close()
+
+            messagebox.showinfo("Éxito", f"Archivo indexado correctamente:\n{nombre_archivo_final}")
+            
+            self.txt_nombre_libre.delete(0, "end")
+            self.actualizar_arbol_completo()
+
+        except Exception as e:
+            messagebox.showerror("Error de Carga", f"No se pudo guardar el archivo físico o indexar en BD:\n{e}")
+
+    def ejecutar_apertura_carpeta(self):
+        """Abre la ruta exacta en el explorador de archivos nativo de Windows."""
+        if not self.ciclo_seleccionado_nombre:
+            return
+
+        directorio_raiz_sistema = os.path.abspath("Archivos_Sistema")
+        
+        if self.es_modo_semestral():
+            ruta_objetivo = os.path.join(
+                directorio_raiz_sistema, 
+                self.ciclo_seleccionado_nombre, 
+                self.CATEGORIA, 
+                self.semestre_seleccionado_texto
+            )
+        else:
+            ruta_objetivo = os.path.join(
+                directorio_raiz_sistema, 
+                self.ciclo_seleccionado_nombre, 
+                self.CATEGORIA
+            )
+
+        if os.path.exists(ruta_objetivo):
+            os.startfile(ruta_objetivo)
+        else:
+            # Si no se ha creado físicamente porque no hay archivos, abrimos la carpeta del Ciclo Escolar
+            ruta_padre = os.path.join(directorio_raiz_sistema, self.ciclo_seleccionado_nombre)
+            os.makedirs(ruta_padre, exist_ok=True)
+            os.startfile(ruta_padre)
